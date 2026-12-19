@@ -1,0 +1,58 @@
+{
+  "name": "@local/dsh-api-pool",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Container-like API pool for DeepSeek Harness: isolate relays and unusual API infrastructure, convert protocols, pool upstreams, and expose local APIs plus DSH model providers.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Space-Astra (https://github.com/Space-Astra)",
+  "homepage": "https://github.com/Space-Astra/dsh-api-pool#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Space-Astra/dsh-api-pool.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Space-Astra/dsh-api-pool/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh-plugin",
+    "api-pool",
+    "api-gateway",
+    "openai",
+    "anthropic",
+    "protocol-conversion"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.4"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-slots"
+      ]
+    }
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "src",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ]
+}

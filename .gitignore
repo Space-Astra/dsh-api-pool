@@ -1,0 +1,48 @@
+# Secrets, credentials, and personal runtime configuration
+.env
+.env.*
+!.env.example
+*.env
+.credentials*
+credentials*
+*credentials*.yaml
+*credentials*.yml
+*credentials*.json
+secrets*
+*.pem
+*.key
+*.p12
+*.pfx
+token*.json
+auth*.json
+oauth*.json
+
+# Container state and local runtime data (normally under $DSH_HOME)
+state.json
+state.json.*
+*.state.json
+data/
+runtime/
+logs/
+*.log
+*.pid
+
+# Backups and local machine snapshots
+backups/
+*.bak
+*.bak-*
+*.orig
+
+# Dependencies and build artifacts (the plugin itself has none)
+node_modules/
+dist/
+coverage/
+*.tgz
+
+# Editors and operating systems
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~

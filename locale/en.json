@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "API container pool",
+    "description": "Adds an API Pool tab to the Plugins page. Each container isolates one relay or unusual API setup — protocol, base URL, custom auth, headers, query parameters, model mapping, extra request body, TLS policy, timeout and upstream pool — and turns it into a standard OpenAI Chat or Anthropic Messages endpoint on a local gateway. Containers can pool several upstreams with priority failover or round-robin, convert protocols in both directions, and each exposed model is registered directly as a DeepSeek Harness model provider so it appears in the composer's model picker without editing model configuration. Keys are stored through the Harness credential store; requests only go to the upstreams you configure."
+  }
+}

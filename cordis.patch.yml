@@ -1,0 +1,9 @@
+# API 容器池：默认在本机 17890 端口提供网关，管理页在「插件 → API 池」。
+# 修改端口或数据目录时改这里的 config；修改后由 DSH 配置重载自动生效。
+- insert:
+    - id: api-pool
+      name: '@local/dsh-api-pool'
+      config:
+        host: '127.0.0.1'
+        port: 17890
+        dataDir: ''
