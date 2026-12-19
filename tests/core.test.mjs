@@ -697,3 +697,42 @@ test('流式模式错配：上游对流式请求返回 JSON 时，容器仍按 S
     await closeServer(mock.server);
   }
 });
+
+test('推理等级：DSH reasoningEffort 逐档控制上游，缺省 medium，max 映射为 xhigh', async () => {
+  const mock = await createMockOpenAI();
+  const env = await makeEnv();
+  try {
+    await env.service.createContainer({
+      id: 'reason',
+      name: 'Reason',
+      protocol: 'openai-chat',
+      models: [{ id: 'family-model', name: 'Family Model', contextWindow: 64000, maxTokens: 4096, reasoning: true }],
+      upstreams: [{ id: 'u1', protocol: 'openai-chat', baseUrl: mock.baseUrl, apiKey: 'test-openai-key' }],
+    });
+    const adapter = env.llm.adapters.get('apipool-reason');
+    const info = await adapter.resolveModel('apipool-reason', 'family-model');
+    assert.deepEqual(info.reasoning.efforts.map((e) => e.id), ['low', 'medium', 'high', 'max']);
+    assert.equal(info.reasoning.defaultEffort, 'medium');
+    assert.ok(!info.reasoning.efforts.some((e) => e.id === 'off'));
+
+    const send = async (extra = {}) => {
+      await collectDshStream(adapter, {
+        provider: 'apipool-reason',
+        model: 'family-model',
+        maxTokens: 1024,
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'Hi' }] }],
+        ...extra,
+      });
+      return mock.state.requests.at(-1).body.reasoning_effort;
+    };
+    // Omitted effort falls back to the adapter default (DSH itself materializes the same default).
+    assert.equal(await send(), 'medium');
+    assert.equal(await send({ reasoningEffort: 'low' }), 'low');
+    assert.equal(await send({ reasoningEffort: 'medium' }), 'medium');
+    assert.equal(await send({ reasoningEffort: 'high' }), 'high');
+    assert.equal(await send({ reasoningEffort: 'max' }), 'xhigh');
+  } finally {
+    await env.stop();
+    await closeServer(mock.server);
+  }
+});

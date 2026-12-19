@@ -16,7 +16,7 @@
 ## 常用命令
 
 ```powershell
-# 全量测试（19 项）
+# 全量测试（20 项）
 node --test tests/core.test.mjs tests/plugin.test.mjs tests/security.test.mjs
 
 # 客户端静态校验：模块加载、页签注册、zh/en 字典键与重复键
@@ -103,7 +103,7 @@ DSH 对话循环
 - `providerRetryPolicy(provider)` → 返回 `NO_RETRY_POLICY`（`maxRetries: 0`）；重试/故障转移/冷却由容器引擎负责，避免对限额上游重复重试。
 - `imageRequestPricing(provider, model)` → `undefined`
 - `imageRequestTarget(provider, model, image)` → `{ width, height, maxImageBytes, imageTargetBytes }`
-- `listModels(provider)` / `resolveModel(provider, model)`（`resolveModelInfo` 提供 `provider`、`id`、`name`、`description`、`inputModalities: ['text']`、`context: { contextWindow }`、`defaultMaxTokens`，推理模型附 `reasoning.efforts: off/low/medium/high/max`、`defaultEffort: 'medium'`）
+- `listModels(provider)` / `resolveModel(provider, model)`（`resolveModelInfo` 提供 `provider`、`id`、`name`、`description`、`inputModalities: ['text']`、`context: { contextWindow }`、`defaultMaxTokens`，推理模型附 `reasoning.efforts: low/medium/high/max`（不提供 `off`，部分推理上游无法可靠关闭思考）、`defaultEffort: 'medium'`）
 - `prepareCall(provider, model)` → 返回 `{ model: info, stream: (options) => this.streamWith(containerSnapshot, options, keys) }`
 - `stream(options)` / `streamWith(...)`
 
@@ -121,6 +121,7 @@ DSH 对话循环
 - `canonicalFromDsh` 只对带有完整来源的签名/不透明块附 `signatureSource`。
 - `buildAnthropicRequest` 只有来源与当前目标（`targetContainerId`、`targetUpstreamId`、`model`、`protocol: 'anthropic-messages'`）完全一致时才回放 signed thinking / `redacted_thinking`；任一历史 reasoning 无法回放时置 `reasoningHistoryIncomplete = true`，**剥离所有已收集的 thinking 块并关闭本轮 `thinking` 参数**，避免无签名工具续写或跨供应商签名被 Anthropic 拒绝。
 - 来源不匹配绝不静默沿用旧签名。
+- 推理档位：`low/medium/high/max`；未提供 `reasoningEffort` 时适配器默认按 `medium` 处理；OpenAI Chat 上游发送 `reasoning_effort`，其中 `max` 映射为 `xhigh`（已传入的 `xhigh` 原样透传），`off` 不发送该字段。
 
 ### 6. 引擎与协议
 
@@ -154,7 +155,7 @@ DSH 对话循环
 ## 测试策略
 
 - **无外网依赖**：模拟上游在 `tests/helpers.mjs`（`createMockOpenAI` / `createMockAnthropic`）与 `security.test.mjs` 的本地 `http` 服务中；凭据用 `MemoryCredentials`；`FakeLlm` 模拟 DSH `ctx.llm` 并强制契约检查。
-- 覆盖重点：同协议直通、跨协议互转、thinking 签名/`redacted_thinking`/混合历史、空响应、归因 UA、池故障转移/轮询/冷却/健康重置、凭据引用单射、Key 防外带、并发写入、保存失败回滚、`prepareCall` 快照、流式模式错配、背压断开、端口占用降级、管理接口守卫与错误边界。
+- 覆盖重点：同协议直通、跨协议互转、推理档位逐档映射（含缺省 medium 与 max→xhigh）、thinking 签名/`redacted_thinking`/混合历史、空响应、归因 UA、池故障转移/轮询/冷却/健康重置、凭据引用单射、Key 防外带、并发写入、保存失败回滚、`prepareCall` 快照、流式模式错配、背压断开、端口占用降级、管理接口守卫与错误边界。
 - 测试不得依赖宿主环境中的真实 DSH profile、网络、真实 API Key 或固定端口（一律 `listen(0)` 动态端口与临时目录）。
 - 真实 DSH GUI/DOM 的视觉、焦点与 `auth: 'required'` 会话放行无法由单测替代；发布前若环境允许，安装到测试 profile 手动验收页签与一次真实模型调用。
 

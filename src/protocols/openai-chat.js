@@ -253,7 +253,9 @@ export function buildChatRequest(canonical, {
   }
   if (canonical.stop?.length) body.stop = canonical.stop;
   if (canonical.reasoningEffort && canonical.reasoningEffort !== 'off') {
-    body.reasoning_effort = canonical.reasoningEffort === 'xhigh' ? 'high' : canonical.reasoningEffort;
+    // DSH's top level is "max"; OpenAI-compatible gateways that expose the top
+    // tier spell it "xhigh". Existing "xhigh" callers pass through unchanged.
+    body.reasoning_effort = canonical.reasoningEffort === 'max' ? 'xhigh' : canonical.reasoningEffort;
   }
   body.stream = stream === true;
   return { ...(isPlainObject(extraBody) ? extraBody : {}), ...body };

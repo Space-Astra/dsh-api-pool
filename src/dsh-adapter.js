@@ -3,13 +3,17 @@ import { isPlainObject } from './util.js';
 
 const TEXT_ONLY = ['text'];
 
+// Selectable reasoning levels for reasoning-enabled container models. Only
+// levels the wire translation can actually honor are offered: "low", "medium",
+// "high" and "max" map to upstream tiers (max is sent as xhigh on OpenAI Chat,
+// the top Antigravity variant). An "off" effort is intentionally omitted
+// because Antigravity Gemini variants cannot reliably disable thinking.
 const REASONING_INFO = {
   efforts: [
-    { id: 'off', name: 'Off', description: '不向上游请求推理输出' },
-    { id: 'low', name: 'Low' },
-    { id: 'medium', name: 'Medium' },
-    { id: 'high', name: 'High' },
-    { id: 'max', name: 'Max' },
+    { id: 'low', name: 'Low', description: '低思考强度' },
+    { id: 'medium', name: 'Medium', description: '中等思考强度（默认）' },
+    { id: 'high', name: 'High', description: '高思考强度' },
+    { id: 'max', name: 'Max', description: '最高思考强度（OpenAI Chat 上游发送 xhigh）' },
   ],
   defaultEffort: 'medium',
 };
@@ -185,8 +189,13 @@ export function canonicalFromDsh(options, modelDef) {
     canonical.maxTokens = modelDef.maxTokens;
   }
   if (Array.isArray(options.stop) && options.stop.length) canonical.stop = [...options.stop];
-  if (modelDef?.reasoning && typeof options.reasoningEffort === 'string' && options.reasoningEffort) {
-    canonical.reasoningEffort = options.reasoningEffort;
+  if (modelDef?.reasoning) {
+    // DSH materializes the model's defaultEffort before dispatch; direct
+    // adapter callers that omit it get the same default here.
+    const effort = typeof options.reasoningEffort === 'string' && options.reasoningEffort
+      ? options.reasoningEffort
+      : REASONING_INFO.defaultEffort;
+    if (effort) canonical.reasoningEffort = effort;
   }
   return canonical;
 }
