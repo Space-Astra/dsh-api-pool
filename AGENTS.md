@@ -16,7 +16,7 @@
 ## 常用命令
 
 ```powershell
-# 全量测试（20 项）
+# 全量测试（21 项）
 node --test tests/core.test.mjs tests/plugin.test.mjs tests/security.test.mjs
 
 # 客户端静态校验：模块加载、页签注册、zh/en 字典键与重复键
@@ -32,7 +32,7 @@ Get-ChildItem -Recurse -Filter *.js | ForEach-Object { node --check $_.FullName 
 
 | 路径 | 职责 |
 | --- | --- |
-| `index.js` | Host 入口。`apply(ctx, rawConfig)` 加载配置与服务、启动本地网关（失败不抛错，降级供 UI 展示）、注册 DSH `llm` 适配器与 `webServer` 管理路由。 |
+| `index.js` | Host 入口。导出 `name` 与 `inject: ['credentials']`（冷启动等待凭据服务就绪）；`apply(ctx, rawConfig)` 只通过 `ctx.get('credentials')` 读取凭据服务，加载配置与服务、启动本地网关（失败不抛错，降级供 UI 展示）、注册 DSH `llm` 适配器与 `webServer` 管理路由。 |
 | `client.js` | 浏览器半边。单文件 `window.__ModuleLoader__.load` 模块，注册到 `plugins.tab`（id `api-pool`）；含列表/编辑器、中英文字典与全部 CSS。 |
 | `src/config.js` | 插件行配置归一化、版本常量、Harness 归因 User-Agent。 |
 | `src/runtime.js` | `ApiPoolService`：容器 CRUD、校验、凭据引用、写队列、事务回滚、健康/冷却、动态适配器注册、模型发现/探测、公开视图。 |
@@ -94,6 +94,7 @@ DSH 对话循环
 - `admin.js` 注册路由必须保持 `auth: 'required'`（依赖 DSH 登录/信任栅栏），**不要**改回 `anonymous`。
 - `allowAdminRequest` 无条件要求回环 `Host`（`127.0.0.1` / `localhost` / `[::1]`），再校验 `Sec-Fetch-Site`、`Origin` 与 `Host` 同源；这两层不能删。
 - 本地网关的 `/c/<id>/v1/*`（含 `/models` 与生成）必须校验容器接入密钥（常数时间比较）；`/health` 与 `/` 不暴露任何密钥。
+- **Cordis 服务访问**：插件顶层必须保留 `export const inject = ['credentials']`，且 `apply` 中只能经 `ctx.get('credentials')` 读取凭据服务；不要写 `?? ctx.credentials` 之类的属性回退。冷启动时服务尚未激活会让它返回 `undefined`，直接访问未注入的服务属性会触发 `cannot get property "credentials" without inject`。
 
 ### 4. DSH `LlmAdapter` 契约（duck-typed，最容易踩坑）
 
@@ -155,7 +156,7 @@ DSH 对话循环
 ## 测试策略
 
 - **无外网依赖**：模拟上游在 `tests/helpers.mjs`（`createMockOpenAI` / `createMockAnthropic`）与 `security.test.mjs` 的本地 `http` 服务中；凭据用 `MemoryCredentials`；`FakeLlm` 模拟 DSH `ctx.llm` 并强制契约检查。
-- 覆盖重点：同协议直通、跨协议互转、推理档位逐档映射（含缺省 medium 与 max→xhigh）、thinking 签名/`redacted_thinking`/混合历史、空响应、归因 UA、池故障转移/轮询/冷却/健康重置、凭据引用单射、Key 防外带、并发写入、保存失败回滚、`prepareCall` 快照、流式模式错配、背压断开、端口占用降级、管理接口守卫与错误边界。
+- 覆盖重点：冷启动 `credentials` 注入与安全读取、同协议直通、跨协议互转、推理档位逐档映射（含缺省 medium 与 max→xhigh）、thinking 签名/`redacted_thinking`/混合历史、空响应、归因 UA、池故障转移/轮询/冷却/健康重置、凭据引用单射、Key 防外带、并发写入、保存失败回滚、`prepareCall` 快照、流式模式错配、背压断开、端口占用降级、管理接口守卫与错误边界。
 - 测试不得依赖宿主环境中的真实 DSH profile、网络、真实 API Key 或固定端口（一律 `listen(0)` 动态端口与临时目录）。
 - 真实 DSH GUI/DOM 的视觉、焦点与 `auth: 'required'` 会话放行无法由单测替代；发布前若环境允许，安装到测试 profile 手动验收页签与一次真实模型调用。
 

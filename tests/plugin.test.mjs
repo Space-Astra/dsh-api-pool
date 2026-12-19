@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { once } from 'node:events';
-import { apply } from '../index.js';
+import { apply, inject, name as pluginName } from '../index.js';
 import { MemoryCredentials, FakeLlm, createMockOpenAI, createMockAnthropic, closeServer } from './helpers.mjs';
 
 const silentLogger = { info() {}, warn() {}, error() {} };
@@ -259,6 +259,52 @@ test('插件入口全链路：apply、管理 API 守卫、动态适配器、网�
     await closeServer(adminServer);
     await closeServer(mock.server);
     await closeServer(mockAnt.server);
+    await fs.rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('冷启动依赖：插件声明 credentials 注入，且不会在凭据未激活时访问 ctx.credentials', async () => {
+  assert.equal(pluginName, 'dsh-api-pool');
+  assert.deepEqual(inject, ['credentials']);
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'api-pool-inject-'));
+  const llm = new FakeLlm();
+  const cleanups = [];
+  const routes = [];
+  const webServer = {
+    register(spec) { routes.push(spec); return () => { const i = routes.indexOf(spec); if (i >= 0) routes.splice(i, 1); }; },
+  };
+  let getCalls = 0;
+  const ctx = {
+    logger: silentLogger,
+    get(name) {
+      if (name === 'credentials') {
+        getCalls += 1;
+        return undefined; // simulates the provider not being active yet
+      }
+      return undefined;
+    },
+    effect(fn) { const dispose = fn(); if (typeof dispose === 'function') cleanups.push(dispose); return dispose; },
+    inject(names, callback) {
+      if (names.includes('llm')) callback({ llm, effect: ctx.effect });
+      if (names.includes('webServer')) callback({ webServer, effect: ctx.effect });
+    },
+  };
+  Object.defineProperty(ctx, 'credentials', {
+    get() { throw new Error('cannot get property "credentials" without inject'); },
+  });
+  try {
+    // In Cordis the exported `inject` delays apply until credentials is active.
+    // Even when called early in a harness, reading only through ctx.get must
+    // not touch the guarded ctx.credentials property.
+    await apply(ctx, { host: '127.0.0.1', port: 0, dataDir });
+    assert.ok(getCalls >= 1);
+    assert.equal(routes.length, 1);
+    assert.equal(routes[0].auth, 'required');
+    assert.equal(llm.adapters.size, 0);
+  } finally {
+    for (const dispose of cleanups.reverse()) {
+      try { await dispose(); } catch { /* ignore */ }
+    }
     await fs.rm(dataDir, { recursive: true, force: true });
   }
 });

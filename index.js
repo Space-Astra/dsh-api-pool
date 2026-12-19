@@ -4,6 +4,11 @@ import { createGatewayServer } from './src/server.js';
 import { registerAdminRoutes } from './src/admin.js';
 
 export const name = 'dsh-api-pool';
+// Wait for the credential store before activation. Reading `ctx.get(...)`
+// alone is not enough at cold boot: the provider may still be inactive, and a
+// `ctx.credentials` property fallback would throw Cordis' "without inject"
+// access error instead of letting the plugin wait for its dependency.
+export const inject = ['credentials'];
 
 /**
  * Host entry for the API container pool. The dedicated gateway listener owns
@@ -13,7 +18,7 @@ export const name = 'dsh-api-pool';
 export async function apply(ctx, rawConfig) {
   const config = normalizeConfig(rawConfig);
   const logger = ctx.logger || console;
-  const credentials = (typeof ctx.get === 'function' ? ctx.get('credentials') : undefined) ?? ctx.credentials;
+  const credentials = typeof ctx.get === 'function' ? ctx.get('credentials') : ctx.credentials;
   const service = new ApiPoolService({ config, credentials, logger });
   await service.init();
   const gateway = createGatewayServer(service, config, logger);

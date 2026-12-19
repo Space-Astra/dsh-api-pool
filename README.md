@@ -6,7 +6,7 @@
 
 ## English overview
 
-`dsh-api-pool` is a zero-dependency DeepSeek Harness bundle plugin that isolates relays and unusual API setups into containers. Each container declares a standard ingress (`openai-chat` or `anthropic-messages`), its exposed model catalog and one or more upstreams. It exposes authenticated local endpoints under `/c/<id>/v1/...`, converts between OpenAI Chat Completions and Anthropic Messages (with raw passthrough when protocols match), and dynamically registers `apipool-<id>` as a DSH model provider—no model-config rewrite required. Upstreams support priority failover or round-robin with cooldown/backoff, custom auth/headers/query/model maps/extra body, per-upstream TLS and timeout settings, and signed Anthropic thinking replay scoped to the originating container/upstream/model. Keys live only in the Harness credential store. Run `node --test tests/core.test.mjs tests/plugin.test.mjs tests/security.test.mjs` (20 tests) and `node tests/validate-client.mjs`; no `npm install` or build step is needed.
+`dsh-api-pool` is a zero-dependency DeepSeek Harness bundle plugin that isolates relays and unusual API setups into containers. Each container declares a standard ingress (`openai-chat` or `anthropic-messages`), its exposed model catalog and one or more upstreams. It exposes authenticated local endpoints under `/c/<id>/v1/...`, converts between OpenAI Chat Completions and Anthropic Messages (with raw passthrough when protocols match), and dynamically registers `apipool-<id>` as a DSH model provider—no model-config rewrite required. Upstreams support priority failover or round-robin with cooldown/backoff, custom auth/headers/query/model maps/extra body, per-upstream TLS and timeout settings, and signed Anthropic thinking replay scoped to the originating container/upstream/model. Keys live only in the Harness credential store. Run `node --test tests/core.test.mjs tests/plugin.test.mjs tests/security.test.mjs` (21 tests) and `node tests/validate-client.mjs`; no `npm install` or build step is needed.
 
 ---
 
@@ -80,6 +80,7 @@
   - **OpenAI Chat 上游**：发送 `reasoning_effort`，其中 `max` 映射为 `xhigh`（`xhigh` 原样透传）；响应中的 `reasoning_content` / `reasoning` 转为 DSH 思考内容。除官方 `api.openai.com` 外默认在后续请求回传 `reasoning_content`（可关闭）。
   - **Anthropic Messages 上游**：按档位映射思考预算启用 Extended Thinking；DSH 会话通过 `replayState` 保存 thinking 签名与 `redacted_thinking` 不透明块，同来源续写时原样回传。
 - DSH 请求由容器引擎直接发往上游，不经过本地 HTTP 端口的接入密钥校验；因此页面轮换接入密钥不会打断 DSH 会话。
+- 插件在 Cordis 中声明 `inject: ['credentials']`，冷启动时等待凭据服务就绪后再挂载（仅通过 `ctx.get('credentials')` 读取），避免开机顺序竞争导致 `cannot get property "credentials" without inject`。
 - 适配器实现了完整的 DSH `LlmAdapter` 契约：`providerInfo`、`providerRetryPolicy`（返回零重试策略，故障转移由容器池负责）、`imageRequestPricing`、`imageRequestTarget`、`listModels`、`resolveModel`、`prepareCall`、`stream`。`prepareCall` 会快照整代容器配置与解析后的凭据。
 - 正常完成但零内容块的空响应归类为 `EMPTY_RESPONSE`，交给 DSH 处理，不会静默结束回合。
 - 发往所有上游的请求都带 Harness 归因 `User-Agent`：
@@ -172,7 +173,7 @@ node --test tests/core.test.mjs tests/plugin.test.mjs tests/security.test.mjs
 node tests/validate-client.mjs
 ```
 
-- **20 项自动化测试**：同协议直通、跨协议互转、DSH 适配器、推理档位逐档映射（缺省 `medium`、`max` → `xhigh`）、thinking 签名与 `redacted_thinking` 回放/跨来源/混合历史隔离、空响应 `EMPTY_RESPONSE`、Harness 归因 UA、优先级故障转移、轮询、冷却与健康重置、模型过滤、凭据引用单射、凭据轮换/保留/清除与失败回滚、并发写入串行化、`prepareCall` 代际快照、持久化、发现/探测 Key 防外带、管理接口守卫、流式模式错配转码、背压断开、端口占用降级与边界错误。
+- **21 项自动化测试**：冷启动 `credentials` 注入与安全读取、同协议直通、跨协议互转、DSH 适配器、推理档位逐档映射（缺省 `medium`、`max` → `xhigh`）、thinking 签名与 `redacted_thinking` 回放/跨来源/混合历史隔离、空响应 `EMPTY_RESPONSE`、Harness 归因 UA、优先级故障转移、轮询、冷却与健康重置、模型过滤、凭据引用单射、凭据轮换/保留/清除与失败回滚、并发写入串行化、`prepareCall` 代际快照、持久化、发现/探测 Key 防外带、管理接口守卫、流式模式错配转码、背压断开、端口占用降级与边界错误。
 - `tests/validate-client.mjs`：校验客户端模块加载、`plugins.tab#api-pool` 注册、页签标签、`zh`/`en` 字典键一致与重复键。
 - 测试全部使用模拟 DSH Host、内存凭据与本地模拟上游，不访问外网、不依赖真实 Key 或固定端口。
 
@@ -186,7 +187,7 @@ node tests/validate-client.mjs
 index.js            Host 入口（apply）
 client.js           Web Client 页签（Plugins → API 池）
 src/                网关、运行时、协议转换、DSH 适配器、管理接口、存储
-tests/              20 项自动化测试与客户端校验
+tests/              21 项自动化测试与客户端校验
 locale/             Plugin Manager 中英文标题与描述
 cordis.patch.yml    默认插件行（127.0.0.1:17890）
 icon.svg            插件图标
