@@ -33,6 +33,16 @@ import { VERSION } from './config.js';
 const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/u;
 const FORBIDDEN_UPSTREAM_HEADERS = new Set(['host', 'content-length', 'connection', 'transfer-encoding', 'accept-encoding', 'keep-alive', 'upgrade', 'proxy-connection']);
 const MAX_COOLDOWN_MS = 10 * 60 * 1000;
+export const MAX_SYSTEM_PROMPT_CHARS = 32768;
+
+function normalizeSystemPrompt(value) {
+  if (value === undefined || value === null) return '';
+  if (typeof value !== 'string') throw invalid('自定义提示词必须是字符串');
+  const text = value.replace(/\r\n?/gu, '\n').trim();
+  if (text.length > MAX_SYSTEM_PROMPT_CHARS) throw invalid(`自定义提示词不能超过 ${MAX_SYSTEM_PROMPT_CHARS} 个字符`);
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(text)) throw invalid('自定义提示词包含不可见的控制字符');
+  return text;
+}
 
 function normalizeApiKey(value) {
   if (value === undefined || value === null) return '';
@@ -221,6 +231,7 @@ export function normalizeContainerDraft(input, {
   const name = typeof input.name === 'string' ? input.name.trim() : '';
   if (!name || name.length > 80) throw invalid('容器名称不能为空且不超过 80 字');
   const description = typeof input.description === 'string' ? input.description.trim().slice(0, 500) : '';
+  const systemPrompt = normalizeSystemPrompt(input.systemPrompt === undefined ? existing?.systemPrompt || '' : input.systemPrompt);
   const protocol = INGRESS_PROTOCOLS.includes(input.protocol) ? input.protocol : null;
   if (!protocol) throw invalid('入口协议无效（支持 openai-chat、anthropic-messages）');
   if (!Array.isArray(input.upstreams) || input.upstreams.length === 0) throw invalid('至少需要一个上游');
@@ -235,6 +246,7 @@ export function normalizeContainerDraft(input, {
     id,
     name,
     description,
+    systemPrompt,
     protocol,
     enabled: input.enabled === undefined
       ? existing?.enabled !== false
@@ -260,6 +272,7 @@ function stripContainer(container) {
     id: container.id,
     name: container.name,
     description: container.description || '',
+    systemPrompt: container.systemPrompt || '',
     protocol: container.protocol,
     enabled: container.enabled !== false,
     exposeToDsh: container.exposeToDsh !== false,
@@ -1029,6 +1042,7 @@ export class ApiPoolService {
       id: container.id,
       name: container.name,
       description: container.description || '',
+      systemPrompt: container.systemPrompt || '',
       protocol: container.protocol,
       protocolLabel: protocolName(container.protocol),
       enabled: container.enabled !== false,

@@ -6,13 +6,14 @@
 
 ## English overview
 
-`dsh-api-pool` is a zero-dependency DeepSeek Harness bundle plugin that isolates relays and unusual API setups into containers. Each container declares a standard ingress (`openai-chat` or `anthropic-messages`), its exposed model catalog and one or more upstreams. It exposes authenticated local endpoints under `/c/<id>/v1/...`, converts between OpenAI Chat Completions and Anthropic Messages (with raw passthrough when protocols match), and dynamically registers `apipool-<id>` as a DSH model provider—no model-config rewrite required. Upstreams support priority failover or round-robin with cooldown/backoff, custom auth/headers/query/model maps/extra body, per-upstream TLS and timeout settings, and signed Anthropic thinking replay scoped to the originating container/upstream/model. Keys live only in the Harness credential store. Run `node --test tests/core.test.mjs tests/plugin.test.mjs tests/security.test.mjs` (21 tests) and `node tests/validate-client.mjs`; no `npm install` or build step is needed.
+`dsh-api-pool` is a zero-dependency DeepSeek Harness bundle plugin that isolates relays and unusual API setups into containers. Each container declares a standard ingress (`openai-chat` or `anthropic-messages`), an optional custom system-prompt prefix, its exposed model catalog and one or more upstreams. It exposes authenticated local endpoints under `/c/<id>/v1/...`, converts between OpenAI Chat Completions and Anthropic Messages (with raw passthrough when protocols match), and dynamically registers `apipool-<id>` as a DSH model provider—no model-config rewrite required. Upstreams support priority failover or round-robin with cooldown/backoff, custom auth/headers/query/model maps/extra body, per-upstream TLS and timeout settings, and signed Anthropic thinking replay scoped to the originating container/upstream/model. Keys live only in the Harness credential store. Run `node --test tests/core.test.mjs tests/plugin.test.mjs tests/security.test.mjs` (24 tests) and `node tests/validate-client.mjs`; no `npm install` or build step is needed.
 
 ---
 
 ## 功能特性
 
 - **容器隔离**：每个容器独立配置入口协议、模型目录、上游池、自定义 Headers、查询参数、模型映射、附加请求体、TLS 校验与超时，互不串配置。
+- **自定义提示词**：每个容器可配置一段系统提示词前缀，自动注入所有经该容器发出的请求（DSH 模型与外部 API 均生效），也可留空不注入。
 - **上游池**：支持优先级故障转移与轮询分流；失败冷却按指数退避（上限 10 分钟），冷却过期自动恢复；卡片展示健康状态与最近错误，可手动「重置健康」。
 - **协议转换**：支持 `openai-chat` ⇄ `anthropic-messages`。同协议且流式模式一致时**原样直通**，保留 provider 原生字段（thinking 签名、工具调用、reasoning details 等）；跨协议转换 system、消息、tools / tool results、流式 SSE、usage 与 reasoning 文本。
 - **DSH 原生模型接入**：保存后以 `apipool-<容器标识>` 动态注册模型提供方，无需改 `cordis.patch.yml` 的模型配置；模型列表、显示名与推理档位即时更新。
@@ -61,7 +62,7 @@
 ## 快速上手
 
 1. **新建容器**（插件 → API 池 → 新建容器）。页面顺序为 **基础信息 → 上游池 → 对外模型**：
-   - 填名称、容器标识（2–32 位小写字母、数字或连字符；保存后不可改）、入口协议与可选描述。
+   - 填名称、容器标识（2–32 位小写字母、数字或连字符；保存后不可改）、入口协议、可选描述与自定义提示词。
    - 在 **上游池** 填上游协议、Base URL、API Key 与鉴权方式；需要时展开高级设置：
      - **自定义 Headers**：JSON 对象，如 `{"X-Relay-Token":"..."}`（值仅可见 ASCII）
      - **查询参数**：JSON 对象，如 `{"api-version":"2026-01-01"}`
@@ -71,6 +72,16 @@
    - 在 **对外模型** 手填模型 ID、上下文窗口、最大输出与「推理模型」选项；或点 **从上游拉取模型** 读取 `GET /models` 后勾选加入；也可先点上游卡片上的 **探测 /models** 验证地址与 Key。
 2. **保存**。已启用且开启「接入 DSH 模型选择器」的容器会立刻出现在对话输入框的模型菜单中，分组名为容器名称；卡片徽标按实时适配器状态显示「已接入 / 待生效 / 仅本地 API」。
 3. **外部调用**：用卡片里的本地 API 基址与接入密钥（`显示密钥 / 复制密钥`；展开 60 秒后自动隐藏）。
+
+### 自定义提示词
+
+在新建/编辑容器的 **基础信息 → 自定义提示词（系统提示词前缀）** 中填写，保存后对新请求立即生效：
+
+- 这段文本会合并到系统提示词**最前面**：若请求已有系统提示词，最终为 `自定义提示词 + "\n\n" + 原系统提示词`；若原本没有系统提示词，则直接作为系统提示词。
+- **覆盖所有路径**：DSH 模型适配器、跨协议转换，以及 OpenAI Chat / Anthropic Messages 同协议原样直通都会注入；原始请求对象不会被修改。
+- OpenAI Chat 入口会写入首个 `system` / `developer` 消息（不存在则在最前插入 `system` 消息）；Anthropic Messages 入口会写入 `system` 字符串前或作为首个文本块插入 `system` 块数组（保留原有 `cache_control` 等字段）。
+- 留空或仅空白字符表示不注入；首尾空白会被去掉，换行统一为 LF；最长 **32768 字符**，超长或非法控制字符会被服务端拒绝。
+- 自定义提示词属于容器持久化配置的一部分；更新容器时若省略该字段则保留原值。修改提示词会改变会话前缀，可能使上游 prompt cache 失效。
 
 ### 接入 DSH 的细节
 
@@ -173,7 +184,7 @@ node --test tests/core.test.mjs tests/plugin.test.mjs tests/security.test.mjs
 node tests/validate-client.mjs
 ```
 
-- **21 项自动化测试**：冷启动 `credentials` 注入与安全读取、同协议直通、跨协议互转、DSH 适配器、推理档位逐档映射（缺省 `medium`、`max` → `xhigh`）、thinking 签名与 `redacted_thinking` 回放/跨来源/混合历史隔离、空响应 `EMPTY_RESPONSE`、Harness 归因 UA、优先级故障转移、轮询、冷却与健康重置、模型过滤、凭据引用单射、凭据轮换/保留/清除与失败回滚、并发写入串行化、`prepareCall` 代际快照、持久化、发现/探测 Key 防外带、管理接口守卫、流式模式错配转码、背压断开、端口占用降级与边界错误。
+- **24 项自动化测试**：冷启动 `credentials` 注入与安全读取、自定义提示词（OpenAI / Anthropic 同协议直通、跨协议、DSH 适配器、空白不注入、归一化/校验/更新保留）、同协议直通、跨协议互转、DSH 适配器、推理档位逐档映射（缺省 `medium`、`max` → `xhigh`）、thinking 签名与 `redacted_thinking` 回放/跨来源/混合历史隔离、空响应 `EMPTY_RESPONSE`、Harness 归因 UA、优先级故障转移、轮询、冷却与健康重置、模型过滤、凭据引用单射、凭据轮换/保留/清除与失败回滚、并发写入串行化、`prepareCall` 代际快照、持久化、发现/探测 Key 防外带、管理接口守卫、流式模式错配转码、背压断开、端口占用降级与边界错误。
 - `tests/validate-client.mjs`：校验客户端模块加载、`plugins.tab#api-pool` 注册、页签标签、`zh`/`en` 字典键一致与重复键。
 - 测试全部使用模拟 DSH Host、内存凭据与本地模拟上游，不访问外网、不依赖真实 Key 或固定端口。
 
@@ -187,7 +198,7 @@ node tests/validate-client.mjs
 index.js            Host 入口（apply）
 client.js           Web Client 页签（Plugins → API 池）
 src/                网关、运行时、协议转换、DSH 适配器、管理接口、存储
-tests/              21 项自动化测试与客户端校验
+tests/              24 项自动化测试与客户端校验
 locale/             Plugin Manager 中英文标题与描述
 cordis.patch.yml    默认插件行（127.0.0.1:17890）
 icon.svg            插件图标

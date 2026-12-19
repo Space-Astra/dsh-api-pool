@@ -25,6 +25,55 @@ import { isPlainObject } from './util.js';
 const FORBIDDEN_UPSTREAM_HEADERS = new Set(['host', 'content-length', 'connection', 'transfer-encoding', 'accept-encoding', 'keep-alive', 'upgrade', 'proxy-connection']);
 const FORWARDED_RESPONSE_HEADERS = ['x-request-id', 'request-id', 'openai-request-id', 'anthropic-request-id', 'x-amzn-requestid'];
 
+/** Merge a container prompt in front of an existing system prompt. */
+export function mergeSystemPrompt(customPrompt, existingSystem = '') {
+  const custom = typeof customPrompt === 'string' ? customPrompt.trim() : '';
+  const base = typeof existingSystem === 'string' ? existingSystem : '';
+  if (!custom) return base;
+  return base.trim() ? `${custom}\n\n${base}` : custom;
+}
+
+/** Return a shallow-copied canonical request carrying the container prompt as a system prefix. */
+export function withContainerPrompt(canonical, prompt) {
+  const custom = typeof prompt === 'string' ? prompt.trim() : '';
+  if (!custom) return canonical;
+  return { ...canonical, system: mergeSystemPrompt(custom, canonical.system || '') };
+}
+
+/**
+ * Inject the container prompt into a raw same-protocol request body without
+ * disturbing native fields. OpenAI Chat gets a leading system/developer
+ * message (or the prompt is merged into the first existing one); Anthropic
+ * Messages gets it at the front of `system` (string or text-block array).
+ */
+export function applyPromptToRawBody(protocol, body, prompt) {
+  const custom = typeof prompt === 'string' ? prompt.trim() : '';
+  if (!custom) return body;
+  if (protocol === 'openai-chat') {
+    const messages = Array.isArray(body.messages) ? body.messages.slice() : [];
+    const index = messages.findIndex((message) => message && (message.role === 'system' || message.role === 'developer'));
+    if (index >= 0) {
+      const target = messages[index];
+      let content;
+      if (Array.isArray(target.content)) content = [{ type: 'text', text: custom }, ...target.content];
+      else if (typeof target.content === 'string' && target.content.trim()) content = `${custom}\n\n${target.content}`;
+      else content = custom;
+      messages[index] = { ...target, content };
+    } else {
+      messages.unshift({ role: 'system', content: custom });
+    }
+    return { ...body, messages };
+  }
+  if (protocol === 'anthropic-messages') {
+    let system;
+    if (Array.isArray(body.system)) system = [{ type: 'text', text: custom }, ...body.system];
+    else if (typeof body.system === 'string' && body.system.trim()) system = `${custom}\n\n${body.system}`;
+    else system = custom;
+    return { ...body, system };
+  }
+  return body;
+}
+
 export function isOfficialOpenAI(baseUrl) {
   try {
     return new URL(baseUrl).hostname.toLowerCase() === 'api.openai.com';
@@ -169,6 +218,7 @@ export async function* streamCanonical(runtime, container, canonicalRequest, { s
     yield { type: 'error', failure: { message: `容器「${container.name}」没有可用于模型 ${canonicalRequest.model} 的上游`, code: 'NO_UPSTREAM', retryable: false } };
     return;
   }
+  const effectiveRequest = withContainerPrompt(canonicalRequest, container.systemPrompt);
   let lastFailure;
   let lastError;
   for (let index = 0; index < candidates.length; index += 1) {
@@ -182,7 +232,7 @@ export async function* streamCanonical(runtime, container, canonicalRequest, { s
     let handle;
     let committed = false;
     try {
-      const body = JSON.stringify(bodyForCanonical(upstream, candidate.upstreamModel, canonicalRequest, {
+      const body = JSON.stringify(bodyForCanonical(upstream, candidate.upstreamModel, effectiveRequest, {
         stream: canonicalRequest.stream === true,
         allowThinking,
         targetContainerId: container.id,
@@ -493,6 +543,7 @@ export async function serveIngressGeneration(runtime, container, ingressProtocol
     writeIngressError(res, ingressProtocol, { status: 503, code: 'NO_UPSTREAM', message: `容器「${container.name}」没有可用于模型 ${modelId} 的上游` });
     return;
   }
+  const containerPrompt = typeof container.systemPrompt === 'string' ? container.systemPrompt : '';
   let lastFailure;
   for (let index = 0; index < candidates.length; index += 1) {
     if (signal?.aborted) return;
@@ -514,8 +565,9 @@ export async function serveIngressGeneration(runtime, container, ingressProtocol
         if (ingressProtocol === 'anthropic-messages' && !(Number.isFinite(bodyObj.max_tokens) && bodyObj.max_tokens > 0)) {
           bodyObj.max_tokens = modelDef.maxTokens || 8192;
         }
+        const bodyWithPrompt = applyPromptToRawBody(ingressProtocol, bodyObj, containerPrompt);
         const opened = await openCandidate(runtime, container, candidate, {
-          body: JSON.stringify(bodyObj),
+          body: JSON.stringify(bodyWithPrompt),
           stream,
           signal,
         });
@@ -565,7 +617,7 @@ export async function serveIngressGeneration(runtime, container, ingressProtocol
 
       // Canonical conversion path.
       const canonicalRequest = getCanonical();
-      const body = JSON.stringify(bodyForCanonical(upstream, candidate.upstreamModel, canonicalRequest, {
+      const body = JSON.stringify(bodyForCanonical(upstream, candidate.upstreamModel, withContainerPrompt(canonicalRequest, containerPrompt), {
         stream,
         allowThinking: false,
       }));

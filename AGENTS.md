@@ -16,7 +16,7 @@
 ## 常用命令
 
 ```powershell
-# 全量测试（21 项）
+# 全量测试（24 项）
 node --test tests/core.test.mjs tests/plugin.test.mjs tests/security.test.mjs
 
 # 客户端静态校验：模块加载、页签注册、zh/en 字典键与重复键
@@ -96,6 +96,16 @@ DSH 对话循环
 - 本地网关的 `/c/<id>/v1/*`（含 `/models` 与生成）必须校验容器接入密钥（常数时间比较）；`/health` 与 `/` 不暴露任何密钥。
 - **Cordis 服务访问**：插件顶层必须保留 `export const inject = ['credentials']`，且 `apply` 中只能经 `ctx.get('credentials')` 读取凭据服务；不要写 `?? ctx.credentials` 之类的属性回退。冷启动时服务尚未激活会让它返回 `undefined`，直接访问未注入的服务属性会触发 `cannot get property "credentials" without inject`。
 
+### 3.5 自定义提示词（`container.systemPrompt`）
+
+- 持久化字段 `systemPrompt`：`normalizeSystemPrompt` 负责类型校验、CRLF→LF、首尾 trim、长度上限 `MAX_SYSTEM_PROMPT_CHARS = 32768` 与不可见控制字符拒绝；更新容器时 `input.systemPrompt === undefined` 表示保留旧值，空字符串表示清空。`publicContainer` 原样返回该字段（非秘密）。
+- 所有出站路径必须在 `src/engine.js` 统一注入，不得只改 DSH 适配器或只改某一种协议：
+  - DSH 适配器与跨协议入口：`streamCanonical`、`serveIngressGeneration` 用 `withContainerPrompt(canonical, prompt)` 生成浅拷贝，再用 `bodyForCanonical`；原始 `canonicalRequest` 不改。
+  - 同协议原样直通：`applyPromptToRawBody(protocol, bodyObj, prompt)` 在合并 `extraBody`/模型映射之后调用；OpenAI Chat 合并到首个 `system`/`developer` 或最前插入 `system`，Anthropic Messages 合并到 `system` 字符串前或作为首个文本块插入数组并保留原有 `cache_control` 等字段。
+- 合并规则：`mergeSystemPrompt(custom, existing)` 返回 `custom`（无原系统提示或原为空时）或 `custom + "\n\n" + existing`；仅空白视为未配置，不注入空 system 消息。
+- 修改提示词会影响会话前缀与上游 prompt cache；文档中需说明该取舍。
+- 客户端：基础信息面板提供 textarea（`maxLength: 32768`、显示字符计数）；`emptyDraft`、`draftFromContainer`、`buildPayload`、`draftSignature` 必须携带该字段；卡片在 `c.systemPrompt` 非空时显示「自定义提示词」徽标。
+
 ### 4. DSH `LlmAdapter` 契约（duck-typed，最容易踩坑）
 
 `ApiPoolAdapter` 不继承 DSH 基类，但必须完整实现以下方法；缺一个都可能在真实 Host 的 `registerAdapter` 中 `TypeError` 并被 `syncLlm` 捕获成 `adapterError`：
@@ -156,7 +166,7 @@ DSH 对话循环
 ## 测试策略
 
 - **无外网依赖**：模拟上游在 `tests/helpers.mjs`（`createMockOpenAI` / `createMockAnthropic`）与 `security.test.mjs` 的本地 `http` 服务中；凭据用 `MemoryCredentials`；`FakeLlm` 模拟 DSH `ctx.llm` 并强制契约检查。
-- 覆盖重点：冷启动 `credentials` 注入与安全读取、同协议直通、跨协议互转、推理档位逐档映射（含缺省 medium 与 max→xhigh）、thinking 签名/`redacted_thinking`/混合历史、空响应、归因 UA、池故障转移/轮询/冷却/健康重置、凭据引用单射、Key 防外带、并发写入、保存失败回滚、`prepareCall` 快照、流式模式错配、背压断开、端口占用降级、管理接口守卫与错误边界。
+- 覆盖重点：冷启动 `credentials` 注入与安全读取、自定义提示词全路径（OpenAI/Anthropic 同协议、跨协议、DSH 适配器、空白不注入、归一化/校验/更新保留）、推理档位逐档映射（含缺省 medium 与 max→xhigh）、thinking 签名/`redacted_thinking`/混合历史、空响应、归因 UA、池故障转移/轮询/冷却/健康重置、凭据引用单射、Key 防外带、并发写入、保存失败回滚、`prepareCall` 快照、流式模式错配、背压断开、端口占用降级、管理接口守卫与错误边界。
 - 测试不得依赖宿主环境中的真实 DSH profile、网络、真实 API Key 或固定端口（一律 `listen(0)` 动态端口与临时目录）。
 - 真实 DSH GUI/DOM 的视觉、焦点与 `auth: 'required'` 会话放行无法由单测替代；发布前若环境允许，安装到测试 profile 手动验收页签与一次真实模型调用。
 

@@ -736,3 +736,220 @@ test('推理等级：DSH reasoningEffort 逐档控制上游，缺省 medium，ma
     await closeServer(mock.server);
   }
 });
+
+test('自定义提示词：OpenAI Chat 同协议直通合并到系统提示词最前', async () => {
+  const mock = await createMockOpenAI();
+  const env = await makeEnv();
+  try {
+    await env.service.createContainer({
+      id: 'prompt-openai',
+      name: 'Prompt OpenAI',
+      protocol: 'openai-chat',
+      systemPrompt: 'Container rule: be brief.',
+      models: [{ id: 'm', contextWindow: 32000, maxTokens: 1024 }],
+      upstreams: [{ id: 'u1', protocol: 'openai-chat', baseUrl: mock.baseUrl, apiKey: 'test-openai-key' }],
+    });
+    const key = env.credentials.refs.get(env.service.getContainer('prompt-openai').authRef);
+    const base = `${env.origin}/c/prompt-openai/v1/chat/completions`;
+
+    const withSystem = await postJson(base, {
+      model: 'm',
+      messages: [{ role: 'system', content: 'Original system.' }, { role: 'user', content: 'Hi' }],
+    }, { authorization: `Bearer ${key}` });
+    assert.equal(withSystem.status, 200);
+    assert.equal((await withSystem.json()).choices[0].message.content.includes('mock OpenAI upstream'), true);
+    let upstream = mock.state.requests.at(-1).body;
+    assert.equal(upstream.messages[0].role, 'system');
+    assert.equal(upstream.messages[0].content, 'Container rule: be brief.\n\nOriginal system.');
+    assert.equal(upstream.messages[1].role, 'user');
+    assert.equal(upstream.messages.length, 2);
+
+    const withoutSystem = await postJson(base, {
+      model: 'm',
+      stream: true,
+      messages: [{ role: 'user', content: 'Hi again' }],
+    }, { authorization: `Bearer ${key}` });
+    assert.equal(withoutSystem.status, 200);
+    assert.match(await withoutSystem.text(), /mock OpenAI upstream/u);
+    upstream = mock.state.requests.at(-1).body;
+    assert.equal(upstream.messages.length, 2);
+    assert.equal(upstream.messages[0].role, 'system');
+    assert.equal(upstream.messages[0].content, 'Container rule: be brief.');
+    assert.equal(upstream.messages[1].role, 'user');
+  } finally {
+    await env.stop();
+    await closeServer(mock.server);
+  }
+});
+
+test('自定义提示词：Anthropic Messages 同协议直通支持字符串/块数组/缺省 system，空白提示词不注入', async () => {
+  const mock = await createMockAnthropic();
+  const env = await makeEnv();
+  try {
+    await env.service.createContainer({
+      id: 'prompt-anthropic',
+      name: 'Prompt Anthropic',
+      protocol: 'anthropic-messages',
+      systemPrompt: 'Anthropic rule: cite sources.',
+      models: [{ id: 'm', contextWindow: 200000, maxTokens: 4096 }],
+      upstreams: [{
+        id: 'u1', protocol: 'anthropic-messages', baseUrl: mock.baseUrl,
+        apiKey: 'test-anthropic-key', modelMap: { m: 'claude-mock' },
+      }],
+    });
+    const key = env.credentials.refs.get(env.service.getContainer('prompt-anthropic').authRef);
+    const base = `${env.origin}/c/prompt-anthropic/v1/messages`;
+
+    const stringSystem = await postJson(base, {
+      model: 'm', max_tokens: 256,
+      system: 'Original system.',
+      messages: [{ role: 'user', content: 'Hi' }],
+    }, { 'x-api-key': key });
+    assert.equal(stringSystem.status, 200);
+    let upstream = mock.state.requests.at(-1).body;
+    assert.equal(upstream.system, 'Anthropic rule: cite sources.\n\nOriginal system.');
+
+    const blockSystem = await postJson(base, {
+      model: 'm', max_tokens: 256,
+      system: [{ type: 'text', text: 'Block system.', cache_control: { type: 'ephemeral' } }],
+      messages: [{ role: 'user', content: 'Hi' }],
+    }, { 'x-api-key': key });
+    assert.equal(blockSystem.status, 200);
+    upstream = mock.state.requests.at(-1).body;
+    assert.ok(Array.isArray(upstream.system));
+    assert.equal(upstream.system.length, 2);
+    assert.deepEqual(upstream.system[0], { type: 'text', text: 'Anthropic rule: cite sources.' });
+    assert.equal(upstream.system[1].text, 'Block system.');
+    assert.deepEqual(upstream.system[1].cache_control, { type: 'ephemeral' });
+
+    const noSystem = await postJson(base, {
+      model: 'm', max_tokens: 256,
+      messages: [{ role: 'user', content: 'Hi' }],
+    }, { 'x-api-key': key });
+    assert.equal(noSystem.status, 200);
+    upstream = mock.state.requests.at(-1).body;
+    assert.equal(upstream.system, 'Anthropic rule: cite sources.');
+
+    const blank = await env.service.createContainer({
+      id: 'prompt-blank',
+      name: 'Blank prompt',
+      protocol: 'openai-chat',
+      systemPrompt: '  \r\n  ',
+      models: [{ id: 'm', contextWindow: 32000, maxTokens: 1024 }],
+      upstreams: [{ id: 'u1', protocol: 'openai-chat', baseUrl: mock.baseUrl, apiKey: 'test-anthropic-key' }],
+    });
+    assert.equal(blank.container.systemPrompt, '');
+  } finally {
+    await env.stop();
+    await closeServer(mock.server);
+  }
+});
+
+test('自定义提示词：跨协议转换与 DSH 适配器都注入，保存时归一化/校验并支持更新与缺省保留', async () => {
+  const openai = await createMockOpenAI();
+  const anthropic = await createMockAnthropic();
+  const env = await makeEnv();
+  try {
+    await env.service.createContainer({
+      id: 'cross-anthropic',
+      name: 'Cross to Anthropic',
+      protocol: 'openai-chat',
+      systemPrompt: 'Cross forward rule.',
+      models: [{ id: 'cross-model', contextWindow: 64000, maxTokens: 2048 }],
+      upstreams: [{
+        id: 'u1', protocol: 'anthropic-messages', baseUrl: anthropic.baseUrl,
+        apiKey: 'test-anthropic-key', modelMap: { 'cross-model': 'claude-mock' },
+      }],
+    });
+    const keyForward = env.credentials.refs.get(env.service.getContainer('cross-anthropic').authRef);
+    const forward = await postJson(`${env.origin}/c/cross-anthropic/v1/chat/completions`, {
+      model: 'cross-model',
+      messages: [{ role: 'system', content: 'Client rule.' }, { role: 'user', content: 'Hi' }],
+    }, { authorization: `Bearer ${keyForward}` });
+    assert.equal(forward.status, 200);
+    assert.equal((await forward.json()).choices[0].message.content, 'Hello from mock Anthropic upstream.');
+    assert.equal(anthropic.state.requests.at(-1).body.system, 'Cross forward rule.\n\nClient rule.');
+
+    await env.service.createContainer({
+      id: 'cross-openai',
+      name: 'Cross to OpenAI',
+      protocol: 'anthropic-messages',
+      systemPrompt: 'Cross reverse rule.',
+      models: [{ id: 'reverse-model', contextWindow: 64000, maxTokens: 2048 }],
+      upstreams: [{
+        id: 'u1', protocol: 'openai-chat', baseUrl: openai.baseUrl,
+        apiKey: 'test-openai-key', modelMap: { 'reverse-model': 'upstream-model-a' },
+      }],
+    });
+    const keyReverse = env.credentials.refs.get(env.service.getContainer('cross-openai').authRef);
+    const reverse = await postJson(`${env.origin}/c/cross-openai/v1/messages`, {
+      model: 'reverse-model', max_tokens: 256,
+      system: 'Client reverse.',
+      messages: [{ role: 'user', content: 'Hi' }],
+    }, { 'x-api-key': keyReverse });
+    assert.equal(reverse.status, 200);
+    const reverseBody = openai.state.requests.at(-1).body;
+    assert.equal(reverseBody.messages[0].role, 'system');
+    assert.equal(reverseBody.messages[0].content, 'Cross reverse rule.\n\nClient reverse.');
+
+    const dshCreated = await env.service.createContainer({
+      id: 'dsh-prompt',
+      name: 'DSH Prompt',
+      protocol: 'openai-chat',
+      systemPrompt: 'DSH rule.',
+      models: [{ id: 'm', contextWindow: 32000, maxTokens: 1024 }],
+      upstreams: [{ id: 'u1', protocol: 'openai-chat', baseUrl: openai.baseUrl, apiKey: 'test-openai-key' }],
+    });
+    assert.equal(dshCreated.container.systemPrompt, 'DSH rule.');
+    const adapter = env.llm.adapters.get('apipool-dsh-prompt');
+    await collectDshStream(adapter, {
+      provider: 'apipool-dsh-prompt',
+      model: 'm',
+      maxTokens: 256,
+      messages: [
+        { role: 'system', content: [{ type: 'text', text: 'DSH system.' }] },
+        { role: 'user', content: [{ type: 'text', text: 'Hi' }] },
+      ],
+    });
+    const dshBody = openai.state.requests.at(-1).body;
+    assert.equal(dshBody.messages[0].role, 'system');
+    assert.equal(dshBody.messages[0].content, 'DSH rule.\n\nDSH system.');
+
+    const normalized = await env.service.createContainer({
+      id: 'prompt-edit',
+      name: 'Edit Prompt',
+      protocol: 'openai-chat',
+      systemPrompt: '  Line1\r\nLine2  ',
+      models: [{ id: 'm', contextWindow: 32000, maxTokens: 1024 }],
+      upstreams: [{ id: 'u1', protocol: 'openai-chat', baseUrl: openai.baseUrl, apiKey: 'test-openai-key' }],
+    });
+    assert.equal(normalized.container.systemPrompt, 'Line1\nLine2');
+    const baseUpdate = {
+      name: 'Edit Prompt',
+      protocol: 'openai-chat',
+      models: [{ id: 'm', contextWindow: 32000, maxTokens: 1024 }],
+      upstreams: [{ id: 'u1', protocol: 'openai-chat', baseUrl: openai.baseUrl }],
+    };
+    // Omitting systemPrompt on update keeps the existing prompt.
+    const preserved = await env.service.updateContainer('prompt-edit', baseUpdate);
+    assert.equal(preserved.systemPrompt, 'Line1\nLine2');
+    const changed = await env.service.updateContainer('prompt-edit', { ...baseUpdate, systemPrompt: 'New rule.' });
+    assert.equal(changed.systemPrompt, 'New rule.');
+    assert.equal((await env.service.overview()).containers.find((c) => c.id === 'prompt-edit').systemPrompt, 'New rule.');
+    await assert.rejects(
+      () => env.service.createContainer({
+        id: 'prompt-too-long',
+        name: 'Too long',
+        protocol: 'openai-chat',
+        systemPrompt: 'x'.repeat(32769),
+        models: [{ id: 'm', contextWindow: 32000, maxTokens: 1024 }],
+        upstreams: [{ id: 'u1', protocol: 'openai-chat', baseUrl: openai.baseUrl, apiKey: 'test-openai-key' }],
+      }),
+      (error) => error.code === 'INVALID_INPUT',
+    );
+  } finally {
+    await env.stop();
+    await closeServer(openai.server);
+    await closeServer(anthropic.server);
+  }
+});
